@@ -1,0 +1,19 @@
+{
+  "code": "Noel4",
+  "env": "",
+  "info": "",
+  "pour": "tous",
+  "hooks": [
+    "Si t'es proprio, y a un cadeau chez vous que t'as jamais déballé.",
+    "Le plus gros cadeau de ton Noël est pas sous le sapin. Tu vis dedans.",
+    "Ça fait des années que ta maison t'emballe un cadeau. Tu l'as jamais ouvert.",
+    "T'as pas besoin d'attendre Noël pour recevoir ton plus gros cadeau.",
+    "Ton plus gros cadeau de Noël, c'est pas ton chum ni ta blonde qui va te le donner. C'est ta maison."
+  ],
+  "bodies": [
+    "C'est c'que ta propriété a pris en valeur depuis que tu l'as. 50 000? 100 000? 200 000?"
+  ],
+  "ctas": [
+    "Pour le savoir, c'est pas compliqué : clique en bas de la vidéo, réponds à trois petites questions et le père Noël t'envoie ton évaluation personnalisée dans ta boîte courriel dans les 24 prochaines heures. C'est gratuit et sans engagement. Joyeuses Fêtes!"
+  ]
+}
