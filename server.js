@@ -15,6 +15,9 @@
  *   GET    /api/drive/status            (admin) état des dossiers Drive automatiques
  *   POST   /api/drive/sync              (admin) forcer une passe
  *   POST   /api/drive/ping              (admin) tester le script Google
+ *   GET    /api/depot/status            état de la porte de dépôt (fichiers de depot/ : ajouté, en attente, erreur)
+ *
+ * Porte de dépôt : un fichier JSON poussé dans depot/ ajoute un script ou des hooks, une seule fois (voir depot.js).
  */
 const http = require("http");
 const fs = require("fs");
@@ -108,6 +111,7 @@ function patchContent(fn) {
   return true;
 }
 let drive = null; // démarré après le chargement de la base (voir le bas du fichier)
+let depot = null; // porte de dépôt, démarrée après ; si elle plante, l'app roule quand même sans elle
 
 /* ---------- cookies signés ---------- */
 const KEY = crypto.createHmac("sha256", ADMIN_TOKEN).update("zakroll-cookie-key").digest();
@@ -258,6 +262,11 @@ const server = http.createServer(async (req, res) => {
           return;
         }
       }
+      if (req.method === "GET" && p === "/api/depot/status") {
+        let out = { actif: false };
+        try { if (depot) out = depot.status(); } catch (_) {}
+        send(res, 200, out); return;
+      }
       const m = p.match(/^\/api\/doc\/([^/]+)\/([^/]+)$/);
       if (m) {
         const collection = m[1], id = decodeURIComponent(m[2]);
@@ -270,6 +279,7 @@ const server = http.createServer(async (req, res) => {
         if (!canWrite(role, collection)) { send(res, 403, { code: "invalid_argument", message: "Écriture refusée." }); return; }
         if (req.method === "DELETE") {
           const had = !!db[collection][id];
+          if (had && collection === "trash" && depot) depot.onTrashDelete(id, db[collection][id].data);
           delete db[collection][id];
           if (had) { saveSoon(); broadcast(collection, id, null); }
           send(res, 200, { ok: true }); return;
@@ -302,6 +312,20 @@ const server = http.createServer(async (req, res) => {
 
 loadDb();
 drive = require("./drive.js")({ getContent: contentData, patchContent, log: (m) => console.log(m) });
+try {
+  depot = require("./depot.js")({
+    dir: process.env.DEPOT_DIR || path.join(__dirname, "depot"),
+    stateFile: path.join(DATA_DIR, "depot.json"),
+    getContent: contentData,
+    patchContent,
+    getTrash: () => db.trash,
+    onApplied: () => { try { drive.onContentWrite(); } catch (_) {} },
+    log: (m) => console.log(m)
+  });
+} catch (e) {
+  depot = null;
+  console.error("Porte de dépôt : inactive (" + (e && e.message || e) + ")");
+}
 server.listen(PORT, "0.0.0.0", () => {
   console.log("Zak Roll en marche sur le port " + PORT + (DOMAIN ? " pour " + DOMAIN : ""));
   console.log("Courtiers : /" + TEAM_PATH + "   Admin : /admin-<token>");
