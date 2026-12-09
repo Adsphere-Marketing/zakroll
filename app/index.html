@@ -333,6 +333,9 @@ main { display: block; }
 .rtools .ib { width: 30px; }
 .vrow.is-done .slate { background: var(--done); color: var(--on-done); }
 .vrow.is-done .dlab { color: var(--done); }
+/* En pause : personne (ou pas ce courtier) ne l'a ; reste visible, pâle */
+.is-paused > .sbhd, .is-paused > .dhead, .is-paused > .dtxt, .is-paused > .cbody, .is-paused > .ticks, .is-paused > .tick, .vrow.is-paused > .rhead, .vrow.is-paused > textarea, .dblk.own.is-paused > .vrow > .rhead, .clip.own.is-paused > .vrow > .rhead { opacity: .45; }
+.sbub.is-paused { border-style: dashed; }
 .vrow .txtin { margin-top: 8px; }
 .verch { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 8px 0 0; padding: 6px 8px; border-radius: 10px; background: var(--warn-bg); }
 .verch .fl { margin-right: 4px; color: var(--warn); }
@@ -640,7 +643,11 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
       const n = Number(it.num);
       o.num = Number.isFinite(n) && n > 0 ? Math.floor(n) : numOfLabel(it.label);
       if (o.num == null) delete o.num;
-    } else delete o.num;
+    } else {
+      // Body / CTA : numéro optionnel (« Body 2 »), mis par Édouard.
+      const n = Number(it.num);
+      if (Number.isFinite(n) && n > 0) o.num = Math.floor(n); else delete o.num;
+    }
     o.label = typeof it.label === "string" ? it.label : "";
     o.text = typeof it.text === "string" ? it.text : String(it.text == null ? "" : it.text);
     o.rev = num(it.rev);
@@ -671,6 +678,13 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
       .map((b) => Object.assign({}, b, { name: str(b.name, "") || b.id, drive: str(b.drive, "") }));
     out.scripts = (Array.isArray(c.scripts) ? c.scripts : [])
       .filter((s) => s && typeof s === "object" && isStr(s.id)).map(normScript);
+    // `had` : les courtiers qui ont déjà eu le script (pour l'afficher en pause chez eux, jamais l'effacer).
+    const bids0 = out.brokers.map((b) => b.id);
+    out.scripts.forEach((sc) => {
+      const h = Array.isArray(sc.had) ? sc.had.filter(isStr) : [];
+      bids0.forEach((b) => { if (has(sc, b) || (!Array.isArray(sc.to) && sc.not.indexOf(b) >= 0)) h.push(b); });
+      sc.had = uniq(h);
+    });
     out.commonDrive = str(c.commonDrive, "");
     out.appUrl = str(c.appUrl, "");
     delete out.order;
@@ -702,13 +716,35 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   const holders = (s, it) => holdOf(C(), s, it);
   // Ce que le courtier voit : ses versions, sans les éléments encore vides.
   function visibleItems(s, bid) {
+    if (!has(s, bid)) return [];
+    return heldText(s, bid);
+  }
+  function heldText(s, bid) {
     const seen = {};
     return s.items.filter((it) => { if (!has(it, bid) || seen[it.key] || !it.text.trim()) return false; seen[it.key] = 1; return true; });
   }
+  // En pause pour ce courtier : le script ou l'élément ne lui est plus donné.
+  const activeFor = (s, it, bid) => has(s, bid) && has(it, bid);
+  // Hooks en pause que ce courtier avait déjà tournés : il les garde, pâles et verts.
+  function pausedDone(s, bid) {
+    const out = [], seen = {};
+    s.items.forEach((it) => {
+      if (it.kind !== "hook" || seen[it.key] || !it.text.trim()) return;
+      const vs = s.items.filter((x) => x.key === it.key);
+      const mine = vs.find((x) => has(x, bid));
+      if (has(s, bid) && mine && mine.text.trim()) { seen[it.key] = 1; return; }
+      const d = vs.find((x) => x.text.trim() && isDone(bid, s, x));
+      seen[it.key] = 1;
+      if (d) out.push(d);
+    });
+    return out;
+  }
+  const hadIt = (s, bid) => has(s, bid) || (s.had || []).indexOf(bid) >= 0;
   const versionFor = (s, key, bid) => s.items.find((it) => it.key === key && has(it, bid)) || null;
   // Nom du script : code et environnement (« test1-Car »).
   const scriptLabel = (s) => (s.code || s.title || "script") + (s.env ? "-" + s.env : "");
-  const itemLabel = (it) => (it.kind === "hook" ? "HK" + (it.num != null ? it.num : "?") : it.label || (it.kind === "cta" ? "CTA" : "Body"));
+  const kindBase = (it) => String(it.label || "").replace(/\s*#?\s*\d+\s*$/, "").trim() || (it.kind === "cta" ? "CTA" : "Body");
+  const itemLabel = (it) => (it.kind === "hook" ? "HK" + (it.num != null ? it.num : "?") : it.num != null ? kindBase(it) + " " + it.num : it.label || (it.kind === "cta" ? "CTA" : "Body"));
   const clipName = (bName, s, it) => bName + "-" + (s.code || "script") + "-HK" + (it.num != null ? it.num : "?") + (s.env ? "-" + s.env : "");
 
   /* ---------- Coches et dépôts ---------- */
@@ -727,8 +763,8 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
     return num(c.rev) >= num(it.rev);
   }
   // Cases d'un hook pour ce courtier : une par body quand le script en a plusieurs (clé « hook|body »), sinon une seule (clé du hook).
-  const bodiesFor = (s, bid) => visibleItems(s, bid).filter((it) => it.kind === "body");
-  const bodyTag = (bs, i) => { const l = String(bs[i].label || "").trim(); return l && !/^body$/i.test(l) ? l : "Body " + (i + 1); };
+  const bodiesFor = (s, bid) => heldText(s, bid).filter((it) => it.kind === "body");
+  const bodyTag = (bs, i) => { if (bs[i].num != null) return itemLabel(bs[i]); const l = String(bs[i].label || "").trim(); return l && !/^body$/i.test(l) ? l : "Body " + (i + 1); };
   function slots(s, bid, it) {
     const bs = bodiesFor(s, bid);
     if (bs.length < 2) return [{ key: it.key, label: "" }];
@@ -868,13 +904,8 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   }
 
   /* ---------- Opérations sur le contenu (sur une copie `n`) ---------- */
-  // Retire les versions que plus personne n'a, mais garde toujours au moins une version de l'élément.
-  function pruneSlot(n, s, key) {
-    const vs = s.items.filter((x) => x.key === key);
-    const live = vs.filter((x) => (Array.isArray(x.to) ? x.to.length > 0 : n.brokers.some((b) => (x.not || []).indexOf(b.id) < 0)));
-    const keep = live.length ? live : vs.slice(0, 1);
-    s.items = s.items.filter((x) => x.key !== key || keep.indexOf(x) >= 0);
-  }
+  // Une version que plus personne n'a reste là, en pause (pâle). Seule la poubelle supprime.
+  function pruneSlot() {}
   function simplify(n, s, key) {
     const vs = s.items.filter((x) => x.key === key);
     if (vs.length !== 1 || !Array.isArray(vs[0].to)) return;
@@ -1098,15 +1129,25 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   // Contexte : le courtier de la page, ou null dans la vue « Tous ».
   const ctxB = () => (isAll() ? null : currentBroker());
   // Scripts affichés : ceux du courtier (b) ou tous (b = null). Seule la première bulle « À faire » est ouverte par défaut.
+  // Un élément est actif dans « Tous » si au moins un courtier qui a le script en a une version.
+  const liveAny = (s, key) => s.items.some((v) => v.key === key && holders(s, v).length > 0);
   function scriptList(b) {
     const ed = editing();
-    const src = b ? C().scripts.filter((s) => has(s, b.id)) : C().scripts;
-    const list = src.map((s) => ({
-      s,
-      items: ordered(b ? visibleItems(s, b.id) : mainItems(s).filter((it) => it.text.trim())),
-      held: ed ? ordered(b ? heldItems(s, b.id) : mainItems(s)) : null
-    })).filter((x) => !b || x.items.length || (x.held && x.held.length));
-    list.forEach((x) => { x.st = b ? scriptDone(b.id, x.s, x.items) : { n: 0, total: x.items.filter((it) => it.kind === "hook").length, done: false }; });
+    const src = b ? C().scripts.filter((s) => (ed ? hadIt(s, b.id) : has(s, b.id)) || pausedDone(s, b.id).length) : C().scripts;
+    const list = src.map((s) => {
+      if (!b) {
+        const items = ordered(mainItems(s).filter((it) => it.text.trim()));
+        const hooks = items.filter((it) => it.kind === "hook" && liveAny(s, it.key)).length;
+        return { s, items, held: ed ? ordered(mainItems(s)) : null, paused: !audience(s).length, st: { n: 0, total: hooks, done: false } };
+      }
+      const act = visibleItems(s, b.id), pd = pausedDone(s, b.id);
+      const pIds = {};
+      pd.forEach((it) => { pIds[it.id] = 1; });
+      const items = ordered(s.items.filter((it) => act.indexOf(it) >= 0 || pIds[it.id]));
+      const st = scriptDone(b.id, s, act);
+      if (!st.total && pd.length && !ed) st.done = true;
+      return { s, items, pIds, held: ed ? ordered(mainItems(s)) : null, paused: !has(s, b.id), st };
+    }).filter((x) => !b || x.items.length || (x.held && x.held.length));
     const firstTodo = list.find((x) => !x.st.done), who = b ? b.id : "tous";
     list.forEach((x) => {
       x.def = x === firstTodo;
@@ -1137,21 +1178,21 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
 
   function isOpen(it, done) { return Object.prototype.hasOwnProperty.call(S.ui.fold, it.id) ? S.ui.fold[it.id] : !done; }
   const triBtn = (act, id, open, aria) => `<button type="button" class="tribtn" id="${act === "sfold" ? "sb" : "fold"}-${esc(id)}" data-act="${act}" data-id="${esc(id)}" aria-expanded="${open}" aria-label="${esc(aria || "Ouvrir ou fermer")}"><span class="tri">${ICON.tri}</span></button>`;
-  const tickInput = (b, s, it, sl, i, idp, cls) => `<input type="checkbox"${cls ? ` class="${cls}"` : ""} id="${esc(idp + it.id + (i ? "~" + i : ""))}" data-act="check" data-sid="${esc(s.id)}" data-iid="${esc(it.id)}" data-key="${esc(sl.key)}"${slotDone(b.id, it, sl) ? " checked" : ""}${S.readOnly ? " disabled" : ""} aria-label="${esc(clipName(b.name, s, it))}${sl.label ? " · " + esc(sl.label) : ""}${NB}: tourné">`;
+  const tickInput = (b, s, it, sl, i, idp, cls, dis) => `<input type="checkbox"${cls ? ` class="${cls}"` : ""} id="${esc(idp + it.id + (i ? "~" + i : ""))}" data-act="check" data-sid="${esc(s.id)}" data-iid="${esc(it.id)}" data-key="${esc(sl.key)}"${slotDone(b.id, it, sl) ? " checked" : ""}${S.readOnly || dis ? " disabled" : ""} aria-label="${esc(clipName(b.name, s, it))}${sl.label ? " · " + esc(sl.label) : ""}${NB}: tourné">`;
   // Colonne de cases d'une carte : une case, ou une par body avec son étiquette au-dessus.
-  function tickCol(b, s, it) {
+  function tickCol(b, s, it, dis) {
     const sls = slots(s, b.id, it);
-    if (sls.length === 1) return `<label class="tick" for="${esc("ck-" + it.id)}">${tickInput(b, s, it, sls[0], 0, "ck-")}</label>`;
-    return `<div class="ticks">${sls.map((sl, i) => `<label class="tick" for="${esc("ck-" + it.id + (i ? "~" + i : ""))}"><small>${esc(sl.label)}</small>${tickInput(b, s, it, sl, i, "ck-")}</label>`).join("")}</div>`;
+    if (sls.length === 1) return `<label class="tick" for="${esc("ck-" + it.id)}">${tickInput(b, s, it, sls[0], 0, "ck-", "", dis)}</label>`;
+    return `<div class="ticks">${sls.map((sl, i) => `<label class="tick" for="${esc("ck-" + it.id + (i ? "~" + i : ""))}"><small>${esc(sl.label)}</small>${tickInput(b, s, it, sl, i, "ck-", "", dis)}</label>`).join("")}</div>`;
   }
   // Cases en ligne (vue Texte, lignes du propriétaire) : même logique, petites cases.
-  function tickRow(b, s, it, idp) {
+  function tickRow(b, s, it, idp, dis) {
     const sls = slots(s, b.id, it);
-    if (sls.length === 1) return tickInput(b, s, it, sls[0], 0, idp, "dck");
-    return `<span class="dcks">${sls.map((sl, i) => `<label class="dckl" for="${esc(idp + it.id + (i ? "~" + i : ""))}"><small>${esc(sl.label)}</small>${tickInput(b, s, it, sl, i, idp, "dck")}</label>`).join("")}</span>`;
+    if (sls.length === 1) return tickInput(b, s, it, sls[0], 0, idp, "dck", dis);
+    return `<span class="dcks">${sls.map((sl, i) => `<label class="dckl" for="${esc(idp + it.id + (i ? "~" + i : ""))}"><small>${esc(sl.label)}</small>${tickInput(b, s, it, sl, i, idp, "dck", dis)}</label>`).join("")}</span>`;
   }
   // Carte (courtier) : l'en-tête entier ouvre ou ferme.
-  function itemCard(b, s, it) {
+  function itemCard(b, s, it, paused) {
     const isHook = it.kind === "hook";
     const done = isHook && isDone(b.id, s, it);
     const redo = isHook && !done && isRedo(b.id, s, it);
@@ -1159,8 +1200,8 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
     const head = `<div class="tag"><span class="slate">${esc(itemLabel(it))}</span>${isHook ? `<span class="fname">${esc(clipName(b.name, s, it))}</span>` : `<span class="fname"></span>`}${redo ? `<span class="pill warn">À refaire</span>` : ""}<span class="tri">${ICON.tri}</span></div>`;
     const body = `<div class="cbody" id="fold-${esc(it.id)}" role="button" tabindex="0" aria-expanded="${open}" data-act="fold" data-id="${esc(it.id)}">${head}${open ? `<p class="txt">${esc(it.text)}</p>` : ""}</div>`;
     if (!isHook) return `<article class="clip read${open ? " open" : ""}">${body}</article>`;
-    return `<article class="clip${done ? " is-done" : ""}${redo ? " is-redo" : ""}${open ? " open" : ""}">${body}
-      ${tickCol(b, s, it)}
+    return `<article class="clip${done ? " is-done" : ""}${redo ? " is-redo" : ""}${paused ? " is-paused" : ""}${open ? " open" : ""}">${body}
+      ${tickCol(b, s, it, paused)}
     </article>`;
   }
   function depositBtn(b, s) {
@@ -1170,24 +1211,25 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   function scriptBubble(b, x) {
     if (editing()) return ownerBubble(b, x);
     const s = x.s;
-    const cls = `sbub${x.st.done ? " is-done" : ""}${x.open ? " open" : ""}`;
-    const head = `<button type="button" class="sbhd" id="sb-${esc(s.id)}" data-act="sfold" data-id="${esc(s.id)}" aria-expanded="${x.open}"><span class="slate big">${esc(scriptLabel(s))}</span><span class="frac">${x.st.n}/${x.st.total}</span><span class="tri">${ICON.tri}</span></button>`;
-    const inner = viewMode === "texte" ? `<div class="doc">${x.items.map((it) => textBlock(b, s, it, true)).join("")}</div>`
-      : `<div class="cards">${x.items.map((it) => itemCard(b, s, it)).join("")}</div>`;
-    return `<section class="${cls}" aria-label="${esc(scriptLabel(s))}">${head}${x.open ? `<div class="sbin">${inner}${depositBtn(b, s)}</div>` : ""}</section>`;
+    const cls = `sbub${x.st.done ? " is-done" : ""}${x.paused ? " is-paused" : ""}${x.open ? " open" : ""}`;
+    const head = `<button type="button" class="sbhd" id="sb-${esc(s.id)}" data-act="sfold" data-id="${esc(s.id)}" aria-expanded="${x.open}"><span class="slate big">${esc(scriptLabel(s))}</span>${x.st.total ? `<span class="frac">${x.st.n}/${x.st.total}</span>` : `<span class="frac"></span>`}<span class="tri">${ICON.tri}</span></button>`;
+    const pz = (it) => !!(x.pIds && x.pIds[it.id]);
+    const inner = viewMode === "texte" ? `<div class="doc">${x.items.map((it) => textBlock(b, s, it, true, pz(it))).join("")}</div>`
+      : `<div class="cards">${x.items.map((it) => itemCard(b, s, it, pz(it))).join("")}</div>`;
+    return `<section class="${cls}" aria-label="${esc(scriptLabel(s))}">${head}${x.open ? `<div class="sbin">${inner}${x.paused ? "" : depositBtn(b, s)}</div>` : ""}</section>`;
   }
   // Vue Texte : l'étiquette sur sa ligne (case devant pour un hook, triangle après), le texte dessous.
   // `live` = page du courtier (case + pliage, même état que les cartes) ; sinon simple aperçu.
-  function textBlock(b, s, it, live) {
+  function textBlock(b, s, it, live, paused) {
     const isHook = it.kind === "hook";
     const done = live && isHook && isDone(b.id, s, it);
     const redo = live && isHook && !done && isRedo(b.id, s, it);
     const open = live ? isOpen(it, done) : true;
-    const box = live && isHook ? tickRow(b, s, it, "dk-") : "";
+    const box = live && isHook ? tickRow(b, s, it, "dk-", paused) : "";
     const lab = live
       ? `<span class="dfold" id="dfold-${esc(it.id)}" role="button" tabindex="0" aria-expanded="${open}" data-act="fold" data-id="${esc(it.id)}"><span class="dlab">${esc(itemLabel(it))}</span><span class="tri">${ICON.tri}</span></span>`
       : `<span class="dlab">${esc(itemLabel(it))}</span>`;
-    return `<div class="dblk${done ? " is-done" : ""}${redo ? " is-redo" : ""}${open ? " open" : ""}"><p class="dhead">${box}${lab}</p>${open ? `<p class="dtxt">${esc(it.text)}</p>` : ""}</div>`;
+    return `<div class="dblk${done ? " is-done" : ""}${redo ? " is-redo" : ""}${paused ? " is-paused" : ""}${open ? " open" : ""}"><p class="dhead">${box}${lab}</p>${open ? `<p class="dtxt">${esc(it.text)}</p>` : ""}</div>`;
   }
   // Version imprimable : on choisit d'abord les scripts (tous cochés par défaut) ; un triangle montre le texte.
   const printPicked = (list) => list.filter((x) => !S.ui.printOff[x.s.id]);
@@ -1404,13 +1446,13 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
       ${grip("script", s.id)}
       <span class="ttl">${b ? `<span class="tbro">${esc(b.name)}-</span>` : ""}<span class="gw"><input class="tin code" id="f-s-code-${sid}" data-field="s-code" data-id="${sid}" value="${esc(code)}" placeholder="${ghost ? "" : "code"}" aria-label="Code du script" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="ghost" id="gh-code-${sid}">${esc(ghost)}</span></span><span class="combo tenv${open ? " open" : ""}${env ? "" : " noenv"}" id="cb-${sid}"><span class="tdash">-</span><input class="tin env" id="f-s-env-${sid}" data-field="s-env" data-id="${sid}" value="${esc(env)}" placeholder="env" role="combobox" aria-autocomplete="list" aria-controls="cbl-${sid}" aria-expanded="${open}" aria-label="Environnement" autocomplete="off" autocapitalize="words" spellcheck="false"><button type="button" class="cbarrow" id="b-env-${sid}" tabindex="-1" data-act="env-toggle" data-id="${sid}" aria-label="Environnements">${ICON.tri}</button><div class="cblist" id="cbl-${sid}" role="listbox" aria-label="Environnements"${open ? "" : " hidden"}>${open ? envOptsHtml(s.id, opts, env) : ""}</div></span></span>
       ${b ? `<button type="button" class="rawchip${link ? "" : " none"}" id="rc-${sid}" data-act="raw-edit" data-id="${sid}" aria-label="Dossier raw de ${esc(b.name)}" title="Dossier raw de ${esc(b.name)}">${ICON.folder}${link ? `<span class="rawtxt">${esc(linkHint(link))}</span>` : ""}</button><span class="frac">${x.st.n}/${x.st.total}</span>` : ""}
-      ${ib("script-trash", s.id, ICON.trash, b ? "Retirer ce script" : "Mettre le script à la corbeille", false, "trash")}
+      ${ib("script-trash", s.id, ICON.trash, "Mettre le script à la corbeille", false, "trash")}
       ${triBtn("sfold", s.id, x.open)}
     </div>`;
   }
   function ownerBubble(b, x) {
     const s = x.s;
-    const cls = `sbub own${x.st.done ? " is-done" : ""}${x.open ? " open" : ""}`;
+    const cls = `sbub own${x.st.done ? " is-done" : ""}${x.paused ? " is-paused" : ""}${x.open ? " open" : ""}`;
     const inner = infoLine(s) + (viewMode === "texte" ? `<div class="doc">${ownerElems(b, x, "text")}</div>` : ownerElems(b, x, "cards"));
     return `<section class="${cls}" data-dnd-el data-key="${esc(s.id)}" aria-label="${esc(scriptLabel(s))}">${ownerHead(b, x)}${scriptPills(s)}${b && S.ui.rawEdit === s.id ? rawEditRow(b, s) : ""}${x.open ? `<div class="sbin">${inner}${b ? depositBtn(b, s) : ""}</div>` : ""}</section>`;
   }
@@ -1426,6 +1468,14 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   }
   // Numéro HK : la même proposition qu'avant (similaire, déjà pris, prochain libre), sans boîte.
   function numSugg(v, typed) {
+    if (v.kind !== "hook") {
+      // Body / CTA : propose sa place parmi ceux du script, seulement quand le champ est vide.
+      if (String(typed != null ? typed : (v.num != null ? v.num : "")).trim()) return null;
+      const fi = findItem(v.id);
+      if (!fi) return null;
+      const ks = uniq(fi.s.items.filter((x) => x.kind === v.kind).map((x) => x.key));
+      return ks.indexOf(v.key) + 1 || 1;
+    }
     const text = fval("i-text", v.id, v.text);
     const cur = parseInt(typed != null ? typed : (v.num != null ? String(v.num) : ""), 10);
     const sim = similarHook(text, v.key);
@@ -1442,12 +1492,11 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   }
   // Étiquette « HK13 » : un clic rend le numéro modifiable sur place.
   function hkLabel(v, cls) {
-    if (v.kind !== "hook") return `<span class="${cls}">${esc(itemLabel(v))}</span>`;
     if (S.ui.numEdit === v.id) {
       const typed = fval("i-num", v.id, v.num != null ? String(v.num) : "");
-      return `<span class="${cls} hked">HK<input class="tin num" id="f-i-num-${esc(v.id)}" data-field="i-num" data-id="${esc(v.id)}" value="${esc(typed)}" inputmode="numeric" aria-label="Numéro du hook" autocomplete="off"><span class="ghost" id="gh-num-${esc(v.id)}">${esc(numGhost(numSugg(v, typed), typed))}</span></span>`;
+      return `<span class="${cls} hked">${v.kind === "hook" ? "HK" : esc(kindBase(v)) + NB}<input class="tin num" id="f-i-num-${esc(v.id)}" data-field="i-num" data-id="${esc(v.id)}" value="${esc(typed)}" inputmode="numeric" aria-label="Numéro" autocomplete="off"><span class="ghost" id="gh-num-${esc(v.id)}">${esc(numGhost(numSugg(v, typed), typed))}</span></span>`;
     }
-    return `<button type="button" class="${cls} hkbtn" id="hk-${esc(v.id)}" data-act="num-edit" data-id="${esc(v.id)}" aria-label="${esc(itemLabel(v))} : changer le numéro">${esc(itemLabel(v))}</button><span class="hh" id="hh-${esc(v.id)}">${hintHtml(v)}</span>`;
+    return `<button type="button" class="${cls} hkbtn" id="hk-${esc(v.id)}" data-act="num-edit" data-id="${esc(v.id)}" aria-label="${esc(itemLabel(v))} : changer le numéro">${esc(itemLabel(v))}</button>${v.kind === "hook" ? `<span class="hh" id="hh-${esc(v.id)}">${hintHtml(v)}</span>` : ""}`;
   }
   const bumpLine = (v) => (S.ui.bump && S.ui.bump.iid === v.id
     ? `<p class="sline">À refaire pour ${esc(listFr(S.ui.bump.names))} · <button type="button" class="lnk" id="b-keep-checks" data-act="keep-checks">garder leurs coches</button></p>` : "");
@@ -1455,6 +1504,7 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   // Éléments : HK, puis Body, puis CTA ; un « + » sous le dernier de chaque groupe.
   function ownerElems(b, x, mode) {
     const s = x.s, keys = uniq(x.held.map((it) => it.key));
+    // (Page d'un courtier : tous les éléments du script ; ceux qu'il n'a pas sont pâles.)
     const sec = (kind, label, what) => {
       const ks = keys.filter((k) => (s.items.find((it) => it.key === k) || {}).kind === kind);
       const add = `<button type="button" class="addplus" id="b-add-${kind}-${esc(s.id)}" data-act="add-item" data-sid="${esc(s.id)}" data-kind="${kind}" aria-label="Ajouter ${what}" title="Ajouter ${what}">+</button>`;
@@ -1466,25 +1516,26 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   function ownerElem(b, s, key, mode) {
     const vs = s.items.filter((it) => it.key === key);
     const mine = b ? vs.find((v) => has(v, b.id)) || null : null;
-    const done = !!(mine && mine.kind === "hook" && isDone(b.id, s, mine));
+    const paused = b ? !has(s, b.id) || !mine : !liveAny(s, key);
+    const done = !!(b && vs[0].kind === "hook" && vs.some((v) => isDone(b.id, s, v)));
     const redo = !!(mine && mine.kind === "hook" && !done && isRedo(b.id, s, mine));
     const fk = "k:" + s.id + "~" + key;
-    const open = Object.prototype.hasOwnProperty.call(S.ui.fold, fk) ? S.ui.fold[fk] : !done;
-    const cls = (mode === "cards" ? "clip own read" : "dblk own") + (open ? " open" : "") + (done ? " is-done" : "") + (redo ? " is-redo" : "");
+    const open = Object.prototype.hasOwnProperty.call(S.ui.fold, fk) ? S.ui.fold[fk] : !done && !paused;
+    const cls = (mode === "cards" ? "clip own read" : "dblk own") + (open ? " open" : "") + (done ? " is-done" : "") + (redo ? " is-redo" : "") + (paused ? " is-paused" : "");
     return `<div class="${cls}" data-dnd-el data-key="${esc(key)}">${vs.map((v, i) => ownerRow(b, s, v, i > 0, mine, open, fk, mode)).join("")}</div>`;
   }
   function ownerRow(b, s, v, sub, mine, open, fk, mode) {
     const isHook = v.kind === "hook", isMine = !!(b && mine === v);
-    const done = isMine && isHook && isDone(b.id, s, v), redo = isMine && isHook && !done && isRedo(b.id, s, v);
-    const box = isMine && isHook ? tickRow(b, s, v, mode === "cards" ? "ck-" : "dk-") : "";
-    // Poubelle : version (variante) = supprimée ; sinon retiré de ce courtier (page d'un courtier) ou corbeille (« Tous »).
-    const canTrash = sub || !b || isMine;
-    const tools = ib("ver", v.id, ICON.branch, "Version pour…") + (canTrash ? ib("item-trash", v.id, ICON.trash, sub ? "Supprimer cette version" : b ? "Retirer pour " + b.name : "Mettre à la corbeille", false, "trash") : "")
+    const done = !!(b && isHook && isDone(b.id, s, v)), redo = isMine && isHook && !done && isRedo(b.id, s, v);
+    const box = isMine && isHook ? tickRow(b, s, v, mode === "cards" ? "ck-" : "dk-", !has(s, b.id)) : "";
+    const rowPaused = !b && !holders(s, v).length;
+    // Poubelle : toujours la corbeille, pour tout le monde (les pastilles servent à retirer pour un courtier).
+    const tools = ib("ver", v.id, ICON.branch, "Version pour…") + ib("item-trash", v.id, ICON.trash, sub ? "Supprimer cette version" : "Mettre à la corbeille", false, "trash")
       + (sub ? "" : grip("item", s.id + "~" + v.key) + triBtn("fold", fk, open));
     const lab = sub && !isHook ? `<span class="${mode === "cards" ? "slate" : "dlab"}">${esc(itemLabel(v))}</span>` : hkLabel(v, mode === "cards" ? "slate" : "dlab");
     const fname = isMine && isHook ? `<span class="fname">${esc(clipName(b.name, s, v))}</span>` : "";
     const chooser = S.ui.verFor === v.id ? `<div class="verch"><span class="fl">Version pour</span>${C().brokers.filter((br) => has(s, br.id)).map((br) => `<button type="button" class="bp off" id="vm-${esc(v.id)}-${esc(br.id)}" data-act="ver-make" data-iid="${esc(v.id)}" data-b="${esc(br.id)}" data-name="${esc(br.name)}" title="${esc(br.name)}">${esc(initials()[br.id])}</button>`).join("")}</div>` : "";
-    return `<div class="vrow${sub ? " sub" : ""}${done ? " is-done" : ""}${redo ? " is-redo" : ""}">
+    return `<div class="vrow${sub ? " sub" : ""}${done ? " is-done" : ""}${redo ? " is-redo" : ""}${rowPaused ? " is-paused" : ""}">
       <div class="rhead">${box}${lab}${redo ? `<span class="pill warn">À refaire</span>` : ""}<span class="rtools">${tools}</span></div>
       <div class="rpills">${itemPills(s, v)}${fname}</div>
       ${chooser}${open ? textArea(v, mode === "cards" ? "field txtin" : "dtxtin") : ""}${bumpLine(v)}
@@ -1769,11 +1820,14 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
     const f = findItem(iid);
     if (!f) return;
     const { s, it } = f;
-    const b = ctxB();
     const vs = s.items.filter((x) => x.key === it.key);
     const main = vs[0], label = itemLabel(it);
-    const prev = clone(S.content);
     if (it !== main) {
+      // Une version (variante) : à la corbeille ; ceux qui l'avaient reprennent la version de base.
+      const tidv = "item_" + it.id + "_" + rid("t").slice(2);
+      const who = holders(s, it);
+      const bodyv = { kind: "item", item: clone(it), versions: [clone(it)], who, scriptId: s.id, scriptLabel: scriptLabel(s), index: s.items.indexOf(it), deletedAt: Date.now() };
+      if (!(await trashDoc(tidv, bodyv))) return;
       const r = mutate((n) => {
         const sc = n.scripts.find((x) => x.id === s.id);
         const v = sc && sc.items.find((x) => x.id === iid), m = v && sc.items.find((x) => x.key === v.key);
@@ -1782,18 +1836,7 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
         sc.items = sc.items.filter((x) => x !== v);
         simplify(n, sc, v.key);
       });
-      if (r) showToast("Version supprimée.", undoAction(prev));
-      return;
-    }
-    const others = b ? allBids().filter((x) => x !== b.id && has(s, x) && vs.some((v) => has(v, x))) : [];
-    if (b && others.length) {
-      const r = mutate((n) => {
-        const sc = n.scripts.find((x) => x.id === s.id);
-        if (!sc) return false;
-        sc.items.forEach((x) => { if (x.key === it.key) exclude(x, b.id); });
-        pruneSlot(n, sc, it.key);
-      });
-      if (r) showToast(label + " retiré pour " + b.name + ".", undoAction(prev));
+      if (r) showToast("Version à la corbeille.", { label: "Annuler", run: () => restoreItem(Object.assign({ tid: tidv }, bodyv)) });
       return;
     }
     const tid = "item_" + it.key + "_" + rid("t").slice(2);
@@ -1811,12 +1854,6 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
   async function removeScript(sid) {
     const s = findScript(sid);
     if (!s) return;
-    const b = ctxB(), prev = clone(S.content);
-    if (b && audience(s).some((x) => x !== b.id)) {
-      const r = mutate((n) => { const x = n.scripts.find((y) => y.id === sid); if (!x) return false; exclude(x, b.id); });
-      if (r) showToast(scriptLabel(s) + " retiré pour " + b.name + ".", undoAction(prev));
-      return;
-    }
     const tid = "script_" + s.id;
     const body = { kind: "script", item: clone(s), index: C().scripts.indexOf(s), deletedAt: Date.now() };
     if (!(await trashDoc(tid, body))) return;
@@ -1862,7 +1899,6 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
         include(s, b);
         ensureItemsFor(s, b);
       });
-      next.scripts = next.scripts.filter((x) => !(x !== s && x.key === s.key && Array.isArray(x.to) && !x.to.length));
       name = scriptLabel(s);
     } else if ((t.kind === "item" || t.kind === "clip") && Array.isArray(t.versions) && t.versions.length) {
       // Élément entier (toutes ses versions), remis à sa place.
@@ -1870,6 +1906,11 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
       if (!s) { showToast("Restaure d'abord son script."); return; }
       const vs = t.versions.map(normItem).filter((v) => !s.items.some((x) => x.id === v.id));
       s.items.splice.apply(s.items, [clampIdx(t.index, s.items.length), 0].concat(vs));
+      // Une version remise : ceux qui l'avaient la reprennent (et lâchent la version de base).
+      if (vs.length === 1 && Array.isArray(t.who)) t.who.filter((b) => bids.indexOf(b) >= 0).forEach((b) => {
+        s.items.forEach((x) => { if (x !== vs[0] && x.key === vs[0].key) exclude(x, b); });
+        include(vs[0], b);
+      });
       name = vs.length ? itemLabel(vs[0]) : "Élément";
     } else if (t.kind === "item" || t.kind === "clip") {
       const s = next.scripts.find((x) => x.id === t.scriptId);
@@ -2219,7 +2260,7 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
         const prev = clone(S.content);
         let res = null;
         const r = mutate((n) => { res = opScriptPill(n, sid, bid); if (!res) return false; });
-        if (r && res.removed) showToast(scriptLabel(sc) + " retiré pour " + brokerName(bid) + ".", undoAction(prev));
+        if (r && res.removed) showToast(scriptLabel(sc) + " en pause pour " + brokerName(bid) + ".", undoAction(prev));
         break;
       }
       case "pill": {
@@ -2228,7 +2269,7 @@ textarea.field { display: block; resize: vertical; min-height: 44px; }
         const prev = clone(S.content);
         let res = null;
         const r = mutate((n) => { res = opPill(n, el.dataset.iid, bid); if (!res) return false; });
-        if (r && res.removed) showToast(itemLabel(fi.it) + " retiré pour " + brokerName(bid) + ".", undoAction(prev));
+        if (r && res.removed) showToast(itemLabel(fi.it) + " en pause pour " + brokerName(bid) + ".", undoAction(prev));
         break;
       }
       case "ver": S.ui.verFor = S.ui.verFor === id ? null : id; render(); break;
